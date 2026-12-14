@@ -1,0 +1,74 @@
+name: Build South Devon currents GRIB
+
+on:
+  schedule:
+    # Daily at 07:17 UTC, after the overnight Copernicus NW Shelf update.
+    - cron: "17 7 * * *"
+  workflow_dispatch: {}   # adds a "Run workflow" button for manual runs
+
+permissions:
+  contents: write
+
+env:
+  # Plymouth (Rame Head) to Lyme Regis, south to the north coast of Brittany.
+  LON_MIN: "-4.30"
+  LON_MAX: "-2.90"
+  LAT_MIN: "48.60"
+  LAT_MAX: "50.80"
+  FORECAST_HOURS: "120"   # 5 days (the 1.5 km model's forecast length)
+  STEP_HOURS: "1"         # set to "2" to halve the download size
+  GRIB_NAME: "south-devon-currents.grb"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cdo
+          pip install -q copernicusmarine xarray netCDF4
+
+      - name: Download Copernicus subset
+        env:
+          COPERNICUSMARINE_SERVICE_USERNAME: ${{ secrets.CMEMS_USERNAME }}
+          COPERNICUSMARINE_SERVICE_PASSWORD: ${{ secrets.CMEMS_PASSWORD }}
+        run: python scripts/fetch_subset.py
+
+      - name: Convert to GRIB
+        run: bash scripts/to_grib.sh "out/${GRIB_NAME}"
+
+      - name: Publish to the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Copernicus Marine NW Shelf 1.5 km hourly surface currents (NWSHELF_ANALYSISFORECAST_PHY_004_013). Built $(date -u '+%Y-%m-%d %H:%M UTC'). Generated using E.U. Copernicus Marine Service Information. Not for navigation."
+          if ! gh release view latest >/dev/null 2>&1; then
+            gh release create latest --title "Latest currents" --notes "$NOTES"
+          else
+            gh release edit latest --notes "$NOTES"
+          fi
+          gh release upload latest "out/${GRIB_NAME}" --clobber
+
+      - name: Keep the schedule alive
+        # GitHub pauses scheduled workflows after 60 days without repo activity.
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $(( (now - last) / 86400 )) -ge 45 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            date -u > .keepalive
+            git add .keepalive
+            git commit -m "keepalive"
+            git push
+          fi

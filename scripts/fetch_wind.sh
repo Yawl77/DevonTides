@@ -1,77 +1,95 @@
 #!/usr/bin/env bash
-# 10 m wind from DWD ICON-EU (free, no account) -> GRIB1 for OpenCPN.
+# 10 m wind from the UK Met Office model (UKV 2 km + Global 10 km) via the free
+# Open-Meteo API, sampled on a 0.06 degree grid and written as GRIB1 for OpenCPN.
 set -euo pipefail
 OUT="${1:-out/south-devon-wind.grb}"
-BASE="https://opendata.dwd.de/weather/nwp/icon-eu/grib"
-PAT="icon-eu_europe_regular-lat-lon_single-level"
-mkdir -p work/wind "$(dirname "$OUT")"
+mkdir -p work "$(dirname "$OUT")"
 
-# Find the newest run that already has its +120 h file.
-best=""
-for rr in 00 06 12 18; do
-  for f in $(curl -fsSL "$BASE/$rr/u_10m/" | grep -o "${PAT}_[0-9]\{10\}_120_U_10M.grib2.bz2" | sort -u); do
-    run=$(echo "$f" | grep -o '_[0-9]\{10\}_' | tr -d _)
-    if [[ "$run" > "$best" ]]; then best="$run"; fi
-  done
-done
-if [ -z "$best" ]; then echo "No complete ICON-EU run found"; exit 1; fi
-rr="${best:8:2}"
-echo "Using ICON-EU run $best UTC"
-
-for h in $(seq 0 78) $(seq 81 3 120); do
-  s=$(printf %03d "$h")
-  for var in U V; do
-    lv=$(echo "$var" | tr UV uv)
-    curl -fsSL "$BASE/$rr/${lv}_10m/${PAT}_${best}_${s}_${var}_10M.grib2.bz2" | bunzip2 > "work/wind/${var}_${s}.grib2"
-  done
-done
-
-# Exact 0.05 degree grid over the area (GRIB1 stores thousandths of a degree).
 python - <<'EOF'
-import os, math
-x0 = math.ceil(float(os.environ["LON_MIN"]) * 20) / 20
-x1 = math.floor(float(os.environ["LON_MAX"]) * 20) / 20
-y0 = math.ceil(float(os.environ["LAT_MIN"]) * 20) / 20
-y1 = math.floor(float(os.environ["LAT_MAX"]) * 20) / 20
-nx = round((x1 - x0) / 0.05) + 1
-ny = round((y1 - y0) / 0.05) + 1
-open("work/windgrid.txt", "w").write(
-    f"gridtype = lonlat\nxsize = {nx}\nysize = {ny}\n"
-    f"xfirst = {x0:.3f}\nxinc = 0.05\nyfirst = {y0:.3f}\nyinc = 0.05\n")
-print(open("work/windgrid.txt").read())
+import json, math, os, time, urllib.request
+from datetime import datetime, timedelta, timezone
+import numpy as np
+import xarray as xr
+
+STEP = 0.06   # whole thousandths of a degree, so GRIB1 headers are exact
+def axis(lo, hi):
+    a = math.ceil(lo / STEP - 1e-9)
+    b = math.floor(hi / STEP + 1e-9)
+    return [round(k * STEP, 3) for k in range(a, b + 1)]
+lons = axis(float(os.environ["LON_MIN"]), float(os.environ["LON_MAX"]))
+lats = axis(float(os.environ["LAT_MIN"]), float(os.environ["LAT_MAX"]))
+points = [(la, lo) for la in lats for lo in lons]
+print(f"Grid {len(lons)} x {len(lats)} = {len(points)} points")
+
+hours = int(os.environ.get("FORECAST_HOURS", "120"))
+start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+end = start + timedelta(hours=hours)
+
+results = []
+BATCH = 150
+for n in range(0, len(points), BATCH):
+    chunk = points[n:n + BATCH]
+    url = ("https://api.open-meteo.com/v1/forecast?"
+           "latitude=" + ",".join(f"{p[0]:.3f}" for p in chunk) +
+           "&longitude=" + ",".join(f"{p[1]:.3f}" for p in chunk) +
+           "&hourly=wind_speed_10m,wind_direction_10m&wind_speed_unit=ms"
+           "&models=ukmo_seamless&timezone=GMT&forecast_days=7")
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as r:
+                data = json.load(r)
+            break
+        except Exception as e:
+            print("Retrying after error:", e)
+            time.sleep(30)
+    else:
+        raise SystemExit("Open-Meteo request failed")
+    if isinstance(data, dict):
+        data = [data]
+    results.extend(data)
+    print(f"Fetched {len(results)}/{len(points)} points")
+    if n + BATCH < len(points):
+        time.sleep(20)   # stay well inside the free per-minute limit
+
+times = [datetime.fromisoformat(t).replace(tzinfo=timezone.utc)
+         for t in results[0]["hourly"]["time"]]
+keep = [i for i, t in enumerate(times) if start <= t <= end]
+nt, ny, nx = len(keep), len(lats), len(lons)
+u = np.full((nt, ny, nx), np.nan, dtype="float32")
+v = np.full((nt, ny, nx), np.nan, dtype="float32")
+for k, res in enumerate(results):
+    j, i = divmod(k, nx)
+    spd = np.array([res["hourly"]["wind_speed_10m"][t] for t in keep], dtype="float64")
+    dirn = np.radians(np.array([res["hourly"]["wind_direction_10m"][t] for t in keep], dtype="float64"))
+    # Direction is where the wind blows FROM.
+    u[:, j, i] = -spd * np.sin(dirn)
+    v[:, j, i] = -spd * np.cos(dirn)
+
+ds = xr.Dataset(
+    {"u10": (("time", "lat", "lon"), u), "v10": (("time", "lat", "lon"), v)},
+    coords={"time": np.array([times[t].replace(tzinfo=None) for t in keep], dtype="datetime64[ns]"),
+            "lat": ("lat", np.array(lats), {"units": "degrees_north", "standard_name": "latitude"}),
+            "lon": ("lon", np.array(lons), {"units": "degrees_east", "standard_name": "longitude"})})
+fill = np.float32(-9.0e33)
+ds.to_netcdf("work/wind.nc", encoding={x: {"_FillValue": fill} for x in ("u10", "v10")})
+print(f"Wrote {nt} hourly steps, {str(ds.time.values[0])[:16]} to {str(ds.time.values[-1])[:16]} UTC")
 EOF
 
-BOX="$(python -c "import os;print(f\"{float(os.environ['LON_MIN'])-0.3},{float(os.environ['LON_MAX'])+0.3},{float(os.environ['LAT_MIN'])-0.3},{float(os.environ['LAT_MAX'])+0.3}\")")"
-cdo -s cat work/wind/U_*.grib2 work/u_all.grib2
-cdo -s cat work/wind/V_*.grib2 work/v_all.grib2
-cdo -s -f grb1 -b P12 -setltype,105 -setlevel,10 -setparam,33.2 -remapbil,work/windgrid.txt -sellonlatbox,$BOX work/u_all.grib2 work/wu.grb
-cdo -s -f grb1 -b P12 -setltype,105 -setlevel,10 -setparam,34.2 -remapbil,work/windgrid.txt -sellonlatbox,$BOX work/v_all.grib2 work/wv.grb
+cdo -s -f grb1 -b P12 -setltype,105 -setlevel,10 -setparam,33.2 -selname,u10 work/wind.nc work/wu.grb
+cdo -s -f grb1 -b P12 -setltype,105 -setlevel,10 -setparam,34.2 -selname,v10 work/wind.nc work/wv.grb
 cdo -s merge work/wu.grb work/wv.grb work/wind_merged.grb 2>/dev/null || cat work/wu.grb work/wv.grb > work/wind_merged.grb
 
-# Express forecast times in hours, the unit OpenCPN understands.
+# Every record is an instant: set the time unit to hours, which OpenCPN understands.
 python - "$OUT" <<'EOF'
 import sys
-MIN = {0: 1, 1: 60, 2: 1440, 10: 180, 11: 360, 12: 720, 13: 15, 14: 30}
 d = bytearray(open("work/wind_merged.grb", "rb").read())
+if not d:
+    raise SystemExit("Wind GRIB is empty")
 pos = n = 0
 while (i := d.find(b"GRIB", pos)) >= 0:
     length = int.from_bytes(d[i+4:i+7], "big")
-    p = i + 8
-    unit, tri = d[p+17], d[p+20]
-    if unit != 1 and unit in MIN:
-        if tri == 10:
-            p1, p2 = int.from_bytes(d[p+18:p+20], "big"), 0
-        else:
-            p1, p2 = d[p+18], d[p+19]
-        m1, m2 = p1 * MIN[unit], p2 * MIN[unit]
-        if m1 % 60 == 0 and m2 % 60 == 0:
-            h1, h2 = m1 // 60, m2 // 60
-            if tri == 10 or (tri == 0 and h1 > 255):
-                d[p+20] = 10
-                d[p+18:p+20] = h1.to_bytes(2, "big")
-            else:
-                d[p+18], d[p+19] = h1, h2
-            d[p+17] = 1
+    if d[i+8+18] == 0 and d[i+8+19] == 0:
+        d[i+8+17] = 1
     n += 1
     pos = i + length
 open(sys.argv[1], "wb").write(d)

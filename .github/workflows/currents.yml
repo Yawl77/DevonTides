@@ -2,22 +2,22 @@ name: Build South Devon currents GRIB
 
 on:
   schedule:
-    # Daily at 07:17 UTC, after the overnight Copernicus NW Shelf update.
     - cron: "17 7 * * *"
-  workflow_dispatch: {}   # adds a "Run workflow" button for manual runs
+  workflow_dispatch: {}
 
 permissions:
   contents: write
 
 env:
-  # Plymouth (Rame Head) to Lyme Regis, south to the north coast of Brittany.
+  # Plymouth (Rame Head) to Portland Bill, south to Guernsey.
   LON_MIN: "-4.30"
-  LON_MAX: "-2.90"
-  LAT_MIN: "48.60"
+  LON_MAX: "-2.40"
+  LAT_MIN: "49.40"
   LAT_MAX: "50.80"
-  FORECAST_HOURS: "120"   # 5 days (the 1.5 km model's forecast length)
-  STEP_HOURS: "1"         # set to "2" to halve the download size
+  FORECAST_HOURS: "120"
+  STEP_HOURS: "1"
   GRIB_NAME: "south-devon-currents.grb"
+  WIND_NAME: "south-devon-wind.grb"
 
 jobs:
   build:
@@ -47,20 +47,26 @@ jobs:
       - name: Convert to GRIB
         run: bash scripts/to_grib.sh "out/${GRIB_NAME}"
 
+      - name: Build wind GRIB (DWD ICON-EU)
+        continue-on-error: true
+        run: bash scripts/fetch_wind.sh "out/${WIND_NAME}"
+
       - name: Publish to the "latest" release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES="Copernicus Marine NW Shelf 1.5 km hourly surface currents (NWSHELF_ANALYSISFORECAST_PHY_004_013). Built $(date -u '+%Y-%m-%d %H:%M UTC'). Generated using E.U. Copernicus Marine Service Information. Not for navigation."
+          NOTES="Currents: Copernicus Marine NW Shelf 1.5 km (Generated using E.U. Copernicus Marine Service Information). Wind: DWD ICON-EU (Deutscher Wetterdienst). Built $(date -u '+%Y-%m-%d %H:%M UTC'). Not for navigation."
           if ! gh release view latest >/dev/null 2>&1; then
-            gh release create latest --title "Latest currents" --notes "$NOTES"
+            gh release create latest --title "Latest forecast" --notes "$NOTES"
           else
             gh release edit latest --notes "$NOTES"
           fi
           gh release upload latest "out/${GRIB_NAME}" --clobber
+          if [ -f "out/${WIND_NAME}" ]; then
+            gh release upload latest "out/${WIND_NAME}" --clobber
+          fi
 
       - name: Keep the schedule alive
-        # GitHub pauses scheduled workflows after 60 days without repo activity.
         run: |
           last=$(git log -1 --format=%ct)
           now=$(date +%s)

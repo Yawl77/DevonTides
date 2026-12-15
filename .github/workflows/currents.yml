@@ -9,9 +9,9 @@ permissions:
   contents: write
 
 env:
-  # Plymouth (Rame Head) to Portland Bill, south to Guernsey.
+  # Plymouth (Rame Head) to Poole, south to Guernsey.
   LON_MIN: "-4.30"
-  LON_MAX: "-2.40"
+  LON_MAX: "-1.90"
   LAT_MIN: "49.40"
   LAT_MAX: "50.80"
   FORECAST_HOURS: "120"

@@ -47,7 +47,7 @@ jobs:
       - name: Convert to GRIB
         run: bash scripts/to_grib.sh "out/${GRIB_NAME}"
 
-      - name: Build wind GRIB (DWD ICON-EU)
+      - name: Build wind GRIB (UK Met Office via Open-Meteo)
         continue-on-error: true
         run: bash scripts/fetch_wind.sh "out/${WIND_NAME}"
 
@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          NOTES="Currents: Copernicus Marine NW Shelf 1.5 km (Generated using E.U. Copernicus Marine Service Information). Wind: DWD ICON-EU (Deutscher Wetterdienst). Built $(date -u '+%Y-%m-%d %H:%M UTC'). Not for navigation."
+          NOTES="Currents: Copernicus Marine NW Shelf 1.5 km (Generated using E.U. Copernicus Marine Service Information). Wind: UK Met Office via Open-Meteo. Built $(date -u '+%Y-%m-%d %H:%M UTC'). Not for navigation."
           if ! gh release view latest >/dev/null 2>&1; then
             gh release create latest --title "Latest forecast" --notes "$NOTES"
           else
@@ -69,6 +69,7 @@ jobs:
             cp "out/${GRIB_NAME}" out/south-devon-forecast.grb
           fi
           gh release upload latest out/south-devon-forecast.grb --clobber
+
       - name: Keep the schedule alive
         run: |
           last=$(git log -1 --format=%ct)

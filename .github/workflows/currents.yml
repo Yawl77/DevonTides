@@ -64,8 +64,11 @@ jobs:
           gh release upload latest "out/${GRIB_NAME}" --clobber
           if [ -f "out/${WIND_NAME}" ]; then
             gh release upload latest "out/${WIND_NAME}" --clobber
+            cat "out/${GRIB_NAME}" "out/${WIND_NAME}" > out/south-devon-forecast.grb
+          else
+            cp "out/${GRIB_NAME}" out/south-devon-forecast.grb
           fi
-
+          gh release upload latest out/south-devon-forecast.grb --clobber
       - name: Keep the schedule alive
         run: |
           last=$(git log -1 --format=%ct)

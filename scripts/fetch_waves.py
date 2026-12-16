@@ -78,9 +78,22 @@ if ds.sizes.get("time", 0) == 0:
 print(f"Got {ds.sizes['time']} wave times "
       f"({str(ds.time.values[0])[:16]} to {str(ds.time.values[-1])[:16]})")
 
+# Rebuild a plain dataset (time, latitude, longitude only). The Copernicus file
+# carries extra time coordinates (forecast_period) that make CDO lose the dates.
+ds = ds.transpose("time", "latitude", "longitude")
+ds = xr.Dataset(
+    {v: (("time", "latitude", "longitude"), ds[v].values) for v in ("VHM0", "VMDR")},
+    coords={
+        "time": ("time", ds.time.values.astype("datetime64[ns]")),
+        "latitude": ("latitude", ds.latitude.values.astype("float64"),
+                     {"units": "degrees_north", "standard_name": "latitude"}),
+        "longitude": ("longitude", ds.longitude.values.astype("float64"),
+                      {"units": "degrees_east", "standard_name": "longitude"}),
+    },
+)
+
 fill = np.float32(-9.0e33)
 enc = {v: {"_FillValue": fill, "dtype": "float32"} for v in ("VHM0", "VMDR")}
-for v in ("VHM0", "VMDR"):
-    ds[v].attrs.pop("missing_value", None)
+enc["time"] = {"units": "hours since 1970-01-01 00:00:00", "calendar": "standard", "dtype": "float64"}
 ds.to_netcdf("work/waves.nc", encoding=enc)
 print("Wrote work/waves.nc")

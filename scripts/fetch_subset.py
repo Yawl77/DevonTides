@@ -9,6 +9,7 @@ Settings come from environment variables (set in the workflow file):
 """
 import os
 import sys
+import warnings
 from datetime import datetime, timedelta, timezone
 
 import copernicusmarine
@@ -54,6 +55,28 @@ if step > 1:
     ds = ds.isel(time=slice(0, None, step))
 
 ds = ds[["uo", "vo"]].astype("float32")
+
+# Extend currents ~6 km onto land so harbour entrances have data for routing.
+# (OpenCPN needs most of the 4 surrounding grid points to have a value.)
+def fill_coast(a, passes=5):
+    for _ in range(passes):
+        m = np.isnan(a)
+        if not m.any():
+            break
+        p = np.pad(a, ((0, 0), (1, 1), (1, 1)), constant_values=np.nan)
+        H, W = a.shape[1:]
+        nb = np.stack([p[:, 1+dy:1+dy+H, 1+dx:1+dx+W]
+                       for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            mean = np.nanmean(nb, axis=0)
+        a = np.where(m & np.isfinite(mean), mean, a)
+    return a
+
+ds = ds.transpose("time", "latitude", "longitude")
+for v in ("uo", "vo"):
+    ds[v].values = fill_coast(ds[v].values)
+print("Extended currents onto the coastline for routing")
 if ds.sizes.get("time", 0) == 0:
     sys.exit("No forecast times returned - check the dataset and dates.")
 
